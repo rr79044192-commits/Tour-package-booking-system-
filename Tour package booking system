@@ -1,0 +1,370 @@
+---
+
+## create_tables.sql
+
+```sql
+-- Create database and tables
+CREATE DATABASE IF NOT EXISTS tourdb CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE tourdb;
+
+-- users table
+CREATE TABLE IF NOT EXISTS users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  email VARCHAR(150) NOT NULL UNIQUE,
+  password VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- packages table
+CREATE TABLE IF NOT EXISTS packages (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  title VARCHAR(255) NOT NULL,
+  destination VARCHAR(255),
+  days INT,
+  price DECIMAL(10,2),
+  details TEXT,
+  image VARCHAR(255),
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- bookings table
+CREATE TABLE IF NOT EXISTS bookings (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  package_id INT NOT NULL,
+  travel_date DATE,
+  persons INT DEFAULT 1,
+  amount DECIMAL(10,2),
+  status VARCHAR(50) DEFAULT 'Pending',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (package_id) REFERENCES packages(id) ON DELETE CASCADE
+);
+
+-- admin table (simple)
+CREATE TABLE IF NOT EXISTS admins (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  username VARCHAR(100) NOT NULL UNIQUE,
+  password VARCHAR(255) NOT NULL
+);
+
+-- Insert a default admin (password: admin123) -- change in production
+INSERT INTO admins (username, password) VALUES ('admin', MD5('admin123'));
+```
+
+---
+
+## config.php
+
+```php
+<?php
+// config.php - basic DB connection
+$host = 'localhost';
+$db   = 'tourdb';
+$user = 'root';
+$pass = '';
+$charset = 'utf8mb4';
+
+$dsn = "mysql:host=$host;dbname=$db;charset=$charset";
+$options = [
+    PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    PDO::ATTR_EMULATE_PREPARES   => false,
+];
+try {
+    $pdo = new PDO($dsn, $user, $pass, $options);
+} catch (PDOException $e) {
+    throw new PDOException($e->getMessage(), (int)$e->getCode());
+}
+
+session_start();
+```
+
+---
+
+## index.php (list packages)
+
+```php
+<?php
+require 'config.php';
+$stmt = $pdo->query('SELECT id, title, destination, days, price, image FROM packages ORDER BY created_at DESC');
+$packages = $stmt->fetchAll();
+?>
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Tour Packages</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header>
+    <h1>Tour Packages</h1>
+    <nav>
+      <?php if(isset($_SESSION['user_id'])): ?>
+        <a href="bookings.php">My Bookings</a> |
+        <a href="logout.php">Logout</a>
+      <?php else: ?>
+        <a href="register.php">Register</a> |
+        <a href="login.php">Login</a>
+      <?php endif; ?>
+    </nav>
+  </header>
+
+  <main>
+    <div class="grid">
+      <?php foreach($packages as $p): ?>
+        <div class="card">
+          <?php if($p['image']): ?>
+            <img src="uploads/<?=htmlspecialchars($p['image'])?>" alt="<?=htmlspecialchars($p['title'])?>">
+          <?php endif; ?>
+          <h3><?=htmlspecialchars($p['title'])?></h3>
+          <p><?=htmlspecialchars($p['destination'])?> &middot; <?=intval($p['days'])?> days</p>
+          <p>₹ <?=number_format($p['price'],2)?></p>
+          <a href="package.php?id=<?=$p['id']?>>">View Details</a>
+        </div>
+      <?php endforeach; ?>
+    </div>
+  </main>
+</body>
+</html>
+```
+
+---
+
+## package.php (details + booking form)
+
+```php
+<?php
+require 'config.php';
+if(!isset($_GET['id'])){ header('Location: index.php'); exit; }
+$id = (int)$_GET['id'];
+$stmt = $pdo->prepare('SELECT * FROM packages WHERE id = ?');
+$stmt->execute([$id]);
+$pkg = $stmt->fetch();
+if(!$pkg){ echo 'Package not found'; exit; }
+?>
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title><?=htmlspecialchars($pkg['title'])?></title></head>
+<body>
+  <h1><?=htmlspecialchars($pkg['title'])?></h1>
+  <p><?=nl2br(htmlspecialchars($pkg['details']))?></p>
+  <p>Price: ₹ <?=number_format($pkg['price'],2)?></p>
+
+  <?php if(!isset($_SESSION['user_id'])): ?>
+    <p><a href="login.php">Login</a> to book this package.</p>
+  <?php else: ?>
+    <form action="book.php" method="post">
+      <input type="hidden" name="package_id" value="<?=$pkg['id']?>">
+      <label>Travel Date: <input type="date" name="travel_date" required></label>
+      <label>Persons: <input type="number" name="persons" min="1" value="1" required></label>
+      <button type="submit">Book Now</button>
+    </form>
+  <?php endif; ?>
+
+  <p><a href="index.php">Back to packages</a></p>
+</body>
+</html>
+```
+
+---
+
+## register.php (simple)
+
+```php
+<?php
+require 'config.php';
+if($_SERVER['REQUEST_METHOD'] === 'POST'){
+    $name = trim($_POST['name']);
+    $email = trim($_POST['email']);
+    $password = password_hash($_POST['password'], PASSWORD_DEFAULT);
+    $stmt = $pdo->prepare('INSERT INTO users (name, email, password) VALUES (?, ?, ?)');
+    $stmt->execute([$name, $email, $password]);
+    header('Location: login.php'); exit;
+}
+?>
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Register</title></head>
+<body>
+  <h2>Register</h2>
+  <form method="post">
+    <label>Name: <input name="name" required></label><br>
+    <label>Email: <input type="email" name="email" required></label><br>
+    <label>Password: <input type="password" name="password" required></label><br>
+    <button type="submit">Register</button>
+  </form>
+</body></html>
+```
+
+---
+
+## login.php
+
+```php
+<?php
+require 'config.php';
+if($_SERVER['REQUEST_METHOD'] === 'POST'){
+    $email = $_POST['email'];
+    $stmt = $pdo->prepare('SELECT id, password FROM users WHERE email = ?');
+    $stmt->execute([$email]);
+    $user = $stmt->fetch();
+    if($user && password_verify($_POST['password'], $user['password'])){
+        $_SESSION['user_id'] = $user['id'];
+        header('Location: index.php'); exit;
+    } else {
+        $error = 'Invalid credentials';
+    }
+}
+?>
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Login</title></head>
+<body>
+  <h2>Login</h2>
+  <?php if(isset($error)) echo '<p style="color:red">'.htmlspecialchars($error).'</p>';?>
+  <form method="post">
+    <label>Email: <input type="email" name="email" required></label><br>
+    <label>Password: <input type="password" name="password" required></label><br>
+    <button type="submit">Login</button>
+  </form>
+</body></html>
+```
+
+---
+
+## book.php (process booking)
+
+```php
+<?php
+require 'config.php';
+if($_SERVER['REQUEST_METHOD'] !== 'POST') { header('Location: index.php'); exit; }
+if(!isset($_SESSION['user_id'])) { header('Location: login.php'); exit; }
+$user_id = $_SESSION['user_id'];
+$package_id = (int)$_POST['package_id'];
+$travel_date = $_POST['travel_date'];
+$persons = (int)$_POST['persons'];
+
+$stmt = $pdo->prepare('SELECT price FROM packages WHERE id = ?');
+$stmt->execute([$package_id]);
+$pkg = $stmt->fetch();
+if(!$pkg){ echo 'Invalid package'; exit; }
+$amount = $pkg['price'] * $persons;
+
+$stmt = $pdo->prepare('INSERT INTO bookings (user_id, package_id, travel_date, persons, amount) VALUES (?, ?, ?, ?, ?)');
+$stmt->execute([$user_id, $package_id, $travel_date, $persons, $amount]);
+
+header('Location: bookings.php'); exit;
+```
+
+---
+
+## bookings.php (user bookings)
+
+```php
+<?php
+require 'config.php';
+if(!isset($_SESSION['user_id'])){ header('Location: login.php'); exit; }
+$stmt = $pdo->prepare('SELECT b.*, p.title FROM bookings b JOIN packages p ON b.package_id = p.id WHERE b.user_id = ? ORDER BY b.created_at DESC');
+$stmt->execute([$_SESSION['user_id']]);
+$bookings = $stmt->fetchAll();
+?>
+<!doctype html>
+<html><head><meta charset="utf-8"><title>My Bookings</title></head>
+<body>
+  <h2>My Bookings</h2>
+  <ul>
+    <?php foreach($bookings as $b): ?>
+      <li><?=htmlspecialchars($b['title'])?> — <?=htmlspecialchars($b['travel_date'])?> — ₹ <?=number_format($b['amount'],2)?> — <?=htmlspecialchars($b['status'])?></li>
+    <?php endforeach; ?>
+  </ul>
+</body></html>
+```
+
+---
+
+## admin/manage_packages.php (simplified)
+
+```php
+<?php
+require '../config.php';
+// Basic admin check - in production use sessions and stronger auth
+if(!isset($_SESSION['admin_id'])){
+    header('Location: admin_login.php'); exit;
+}
+// Handle add/edit/delete (left minimal for brevity)
+if($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])){
+    if($_POST['action'] === 'add'){
+        $title = $_POST['title'];
+        $destination = $_POST['destination'];
+        $days = (int)$_POST['days'];
+        $price = (float)$_POST['price'];
+        $details = $_POST['details'];
+        $stmt = $pdo->prepare('INSERT INTO packages (title,destination,days,price,details) VALUES (?,?,?,?,?)');
+        $stmt->execute([$title,$destination,$days,$price,$details]);
+    }
+    // Redirect to avoid repost
+    header('Location: manage_packages.php'); exit;
+}
+$pkgs = $pdo->query('SELECT * FROM packages ORDER BY id DESC')->fetchAll();
+?>
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Manage Packages</title></head>
+<body>
+  <h2>Manage Packages</h2>
+  <form method="post">
+    <input type="hidden" name="action" value="add">
+    <label>Title: <input name="title" required></label><br>
+    <label>Destination: <input name="destination"></label><br>
+    <label>Days: <input name="days" type="number"></label><br>
+    <label>Price: <input name="price" type="number" step="0.01"></label><br>
+    <label>Details: <textarea name="details"></textarea></label><br>
+    <button type="submit">Add Package</button>
+  </form>
+
+  <h3>Existing</h3>
+  <ul>
+    <?php foreach($pkgs as $p): ?>
+      <li><?=htmlspecialchars($p['title'])?> — ₹ <?=number_format($p['price'],2)?></li>
+    <?php endforeach; ?>
+  </ul>
+</body></html>
+```
+
+---
+
+## css/style.css (very basic)
+
+```css
+body{font-family: Arial, sans-serif; margin:20px}
+.grid{display:flex;flex-wrap:wrap;gap:16px}
+.card{border:1px solid #ddd;padding:12px;width:220px}
+.card img{max-width:100%;height:120px;object-fit:cover}
+```
+
+```
+project_root/
+├─ uploads/              # uploaded images
+├─ lib/
+│  └─ auth.php          # authentication helpers
+├─ ajax/search.php      # returns JSON packages
+├─ payment/razorpay_create_order.php
+├─ admin/reports.php
+```
+
+---
+
+## AJAX search (js/main.js)
+
+```js
+// main.js - minimal
+document.getElementById('search').addEventListener('input', function(e){
+  const q = e.target.value;
+  fetch('ajax/search.php?q=' + encodeURIComponent(q))
+    .then(r => r.json())
+    .then(data => {
+      // render results (left to developer)
+      console.log(data);
+    });
+});
+```
